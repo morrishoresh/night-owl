@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let monitor = SleepMonitor()
     private let keepAwake = KeepAwake()
+    private let wakeTracker = WakeTracker()
     private let keptAwakeImage = OwlArt.menuBarImage(.keptAwake)
     private let keptAwakeWithDisplayImage = OwlArt.menuBarImage(.keptAwakeWithDisplay)
     private let awakeByOthersImage = OwlArt.menuBarImage(.awakeByOthers)
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         monitor.onChange = { [weak self] state in self?.updateIcon(state) }
         monitor.start()
+        wakeTracker.start()
         updateIcon(monitor.state)
     }
 
@@ -49,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
 
         menu.addItem(disabled(state.isAwake ? "Awake: Mac won't idle-sleep" : "Mac can sleep normally"))
+        menu.addItem(disabled(wakeTracker.menuTitle()))
         menu.addItem(.separator())
 
         let toggle = item("Keep Mac Awake", #selector(toggleKeepAwake))
