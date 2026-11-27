@@ -52,6 +52,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(disabled(state.isAwake ? "Awake: Mac won't idle-sleep" : "Mac can sleep normally"))
         menu.addItem(disabled(wakeTracker.menuTitle()))
+        if let reason = wakeTracker.reasonTitle {
+            menu.addItem(disabled(truncated(reason), indent: 1))
+        }
         menu.addItem(.separator())
 
         let toggle = item("Keep Mac Awake", #selector(toggleKeepAwake))
