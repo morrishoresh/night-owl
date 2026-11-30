@@ -12,6 +12,8 @@ Sources that count as keeping the Mac awake:
 - System Settings sleep set to "never" for the current power source (Battery > Options > "Prevent automatic sleeping on power adapter when the display is off")
 - Any process holding a sleep-prevention power assertion: `caffeinate`, Claude Code (which runs `caffeinate` while working), the Claude desktop app "Keep computer awake" switch, video calls, audio playback, etc.
 
+**Duration** (under Keep Mac Awake) sets how long the switch stays on: Until Turned Off, 15 minutes to 8 hours, or a custom value (minutes or h:mm, up to 7 days). The choice is remembered and applies each time the switch is turned on; changing it while the switch is on restarts the countdown from now. While a countdown runs, the menu and tooltip show when the switch turns off. When it runs out, both Keep Mac Awake and Keep Display On Too turn off.
+
 The menu shows when the Mac last fully woke from sleep and what woke it (keyboard or trackpad, lid, power button, etc.; maintenance dark wakes are not counted), and lists what is currently keeping the Mac awake. Each process has a submenu with **Show in Activity Monitor**; processes you own also get **Quit** and **Force Quit** (after confirmation). For `caffeinate`, only `caffeinate` itself is ended, not the terminal or Claude Code that started it. Assertions a daemon holds on behalf of an app (e.g. `coreaudiod` for audio playback) are attributed to, and quit, that app.
 
 Ignored: powerd's built-in "prevent sleep while display is on" assertion, runningboardd background-task completions, and assertions younger than 3 seconds.

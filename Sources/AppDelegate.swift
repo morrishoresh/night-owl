@@ -10,6 +10,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let keptAwakeWithDisplayImage = OwlArt.menuBarImage(.keptAwakeWithDisplay)
     private let awakeByOthersImage = OwlArt.menuBarImage(.awakeByOthers)
     private let canSleepImage = OwlArt.menuBarImage(.canSleep)
+    private var expiryTimer: Timer?
+
+    /// Duration presets in minutes; 0 means until turned off.
+    private static let durationPresets = [0, 15, 30, 60, 120, 240, 480]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -19,6 +23,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.onChange = { [weak self] state in self?.updateIcon(state) }
         monitor.start()
         wakeTracker.start()
+        updateIcon(monitor.state)
+
+        // Run-loop timers do not advance while the Mac sleeps (e.g. lid closed), so the
+        // deadline is also checked on wake.
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.checkExpiry() }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        expiryTimer = timer
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.checkExpiry() }
+    }
+
+    private func checkExpiry() {
+        guard keepAwake.expireIfDue() else { return }
+        monitor.refresh()
         updateIcon(monitor.state)
     }
 
@@ -30,10 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         if keepAwake.keepsDisplayOn {
             button.image = keptAwakeWithDisplayImage
-            button.toolTip = "NightOwl: keeping Mac and display awake"
+            button.toolTip = "NightOwl: keeping Mac and display awake" + untilSuffix()
         } else if keepAwake.isOn {
             button.image = keptAwakeImage
-            button.toolTip = "NightOwl: keeping Mac awake"
+            button.toolTip = "NightOwl: keeping Mac awake" + untilSuffix()
         } else if state.isAwake {
             button.image = awakeByOthersImage
             button.toolTip = "NightOwl: off, but Mac is kept awake by another source"
@@ -41,6 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = canSleepImage
             button.toolTip = "NightOwl: Mac can sleep"
         }
+    }
+
+    private func untilSuffix() -> String {
+        guard let endsAt = keepAwake.endsAt else { return "" }
+        return " until " + endsAt.formatted(date: .omitted, time: .shortened)
     }
 
     // MARK: - Menu
@@ -67,6 +92,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         display.indentationLevel = 1
         menu.addItem(display)
 
+        let duration = NSMenuItem(title: "Duration: \(Self.durationTitle(keepAwake.durationMinutes))",
+                                  action: nil, keyEquivalent: "")
+        duration.indentationLevel = 1
+        duration.submenu = durationMenu()
+        menu.addItem(duration)
+
+        if let endsAt = keepAwake.endsAt {
+            let left = max(0, Int(endsAt.timeIntervalSinceNow / 60))
+            menu.addItem(disabled("Turns off at \(endsAt.formatted(date: .omitted, time: .shortened))"
+                                  + " (\(Self.durationTitle(left, short: true)) left)", indent: 1))
+        }
+
         if state.isAwake {
             menu.addItem(.separator())
             menu.addItem(disabled("Kept awake by:"))
@@ -85,6 +122,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit NightOwl", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    private func durationMenu() -> NSMenu {
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        let current = keepAwake.durationMinutes
+        for minutes in Self.durationPresets {
+            let row = item(Self.durationTitle(minutes), #selector(chooseDuration(_:)))
+            row.tag = minutes
+            row.state = minutes == current ? .on : .off
+            submenu.addItem(row)
+            if minutes == 0 { submenu.addItem(.separator()) }
+        }
+        submenu.addItem(.separator())
+        let isCustom = !Self.durationPresets.contains(current)
+        let custom = item(isCustom ? "Custom (\(Self.durationTitle(current)))…" : "Custom…",
+                          #selector(chooseCustomDuration))
+        custom.state = isCustom ? .on : .off
+        submenu.addItem(custom)
+        return submenu
+    }
+
+    /// "Until Turned Off", "15 Minutes", "1 Hour", "1 Hour 30 Minutes"; short: "15m", "1h 30m".
+    private static func durationTitle(_ minutes: Int, short: Bool = false) -> String {
+        if minutes <= 0 { return short ? "<1m" : "Until Turned Off" }
+        let hours = minutes / 60, rest = minutes % 60
+        if short { return [hours > 0 ? "\(hours)h" : nil, rest > 0 || hours == 0 ? "\(rest)m" : nil]
+            .compactMap { $0 }.joined(separator: " ") }
+        func unit(_ n: Int, _ name: String) -> String { "\(n) \(name)\(n == 1 ? "" : "s")" }
+        return [hours > 0 ? unit(hours, "Hour") : nil, rest > 0 ? unit(rest, "Minute") : nil]
+            .compactMap { $0 }.joined(separator: " ")
     }
 
     private func item(_ title: String, _ action: Selector) -> NSMenuItem {
@@ -139,6 +207,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         keepAwake.setDisplayOn(!keepAwake.keepsDisplayOn)
         monitor.refresh()
         updateIcon(monitor.state)
+    }
+
+    @objc private func chooseDuration(_ sender: NSMenuItem) {
+        keepAwake.durationMinutes = sender.tag
+        updateIcon(monitor.state)
+    }
+
+    @objc private func chooseCustomDuration() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Keep Mac Awake for"
+        alert.informativeText = "Minutes, or hours and minutes as h:mm (e.g. 90 or 1:30)."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        let current = keepAwake.durationMinutes
+        field.stringValue = current > 0 ? String(format: "%d:%02d", current / 60, current % 60) : ""
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Set")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let minutes = Self.parseMinutes(field.stringValue), (1...7 * 24 * 60).contains(minutes) else {
+            let error = NSAlert()
+            error.messageText = "Invalid duration"
+            error.informativeText = "Enter minutes (90) or hours and minutes (1:30), up to 7 days."
+            error.runModal()
+            return
+        }
+        keepAwake.durationMinutes = minutes
+        updateIcon(monitor.state)
+    }
+
+    /// "90" -> 90, "1:30" -> 90.
+    private static func parseMinutes(_ text: String) -> Int? {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 1: return Int(parts[0])
+        case 2:
+            guard let h = Int(parts[0]), let m = Int(parts[1]), h >= 0, (0..<60).contains(m) else { return nil }
+            return h * 60 + m
+        default: return nil
+        }
     }
 
     @objc private func quitBlocker(_ sender: NSMenuItem) { endBlocker(sender, force: false) }
