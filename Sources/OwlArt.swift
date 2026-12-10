@@ -59,12 +59,7 @@ enum OwlArt {
     /// - `canSleep`: gray, eyes closed
     static func menuBarImage(_ mode: Mode) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-            switch mode {
-            case .keptAwake: drawColorOwl(outlineWidth: 0.9, eyesClosed: true)
-            case .keptAwakeWithDisplay: drawColorOwl(outlineWidth: 0.9, eyesClosed: false, palette: .blue)
-            case .awakeByOthers: drawColorOwl(outlineWidth: 0.9, eyesClosed: true, palette: .white)
-            case .canSleep: drawColorOwl(outlineWidth: 0.9, eyesClosed: true, palette: .gray)
-            }
+            drawOwl(mode, outlineWidth: 0.9)
             return true
         }
         switch mode {
@@ -74,6 +69,16 @@ enum OwlArt {
         case .canSleep: image.accessibilityDescription = "Mac can sleep"
         }
         return image
+    }
+
+    /// Draws the owl for `mode` on the 18x18 design grid in the current coordinate system.
+    static func drawOwl(_ mode: Mode, outlineWidth: CGFloat) {
+        switch mode {
+        case .keptAwake: drawColorOwl(outlineWidth: outlineWidth, eyesClosed: true)
+        case .keptAwakeWithDisplay: drawColorOwl(outlineWidth: outlineWidth, eyesClosed: false, palette: .blue)
+        case .awakeByOthers: drawColorOwl(outlineWidth: outlineWidth, eyesClosed: true, palette: .white)
+        case .canSleep: drawColorOwl(outlineWidth: outlineWidth, eyesClosed: true, palette: .gray)
+        }
     }
 
     // MARK: - Colored owl

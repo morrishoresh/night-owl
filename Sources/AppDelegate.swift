@@ -11,6 +11,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let awakeByOthersImage = OwlArt.menuBarImage(.awakeByOthers)
     private let canSleepImage = OwlArt.menuBarImage(.canSleep)
     private var expiryTimer: Timer?
+    private var headerTimer: Timer?
+    private var headerItem: NSMenuItem?
+    private var menuIsOpen = false
 
     /// Duration presets in minutes; 0 means until turned off.
     private static let durationPresets = [0, 15, 30, 60, 120, 240, 480]
@@ -20,7 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
-        monitor.onChange = { [weak self] state in self?.updateIcon(state) }
+        monitor.onChange = { [weak self] state in
+            self?.updateIcon(state)
+            self?.rebuildOpenMenu()
+        }
         monitor.start()
         wakeTracker.start()
         updateIcon(monitor.state)
@@ -46,18 +52,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         keepAwake.setOn(false)
     }
 
+    private func mode(_ state: SleepState) -> OwlArt.Mode {
+        if keepAwake.keepsDisplayOn { return .keptAwakeWithDisplay }
+        if keepAwake.isOn { return .keptAwake }
+        return state.isAwake ? .awakeByOthers : .canSleep
+    }
+
     private func updateIcon(_ state: SleepState) {
         guard let button = statusItem.button else { return }
-        if keepAwake.keepsDisplayOn {
+        switch mode(state) {
+        case .keptAwakeWithDisplay:
             button.image = keptAwakeWithDisplayImage
             button.toolTip = "NightOwl: keeping Mac and display awake" + untilSuffix()
-        } else if keepAwake.isOn {
+        case .keptAwake:
             button.image = keptAwakeImage
             button.toolTip = "NightOwl: keeping Mac awake" + untilSuffix()
-        } else if state.isAwake {
+        case .awakeByOthers:
             button.image = awakeByOthersImage
             button.toolTip = "NightOwl: off, but Mac is kept awake by another source"
-        } else {
+        case .canSleep:
             button.image = canSleepImage
             button.toolTip = "NightOwl: Mac can sleep"
         }
@@ -72,43 +85,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         monitor.refresh()
+        buildMenu(menu)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        menuIsOpen = true
+        // Keeps the countdown in the status card current while the menu stays open.
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in self?.updateHeader() }
+        RunLoop.main.add(timer, forMode: .common)
+        headerTimer = timer
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuIsOpen = false
+        headerTimer?.invalidate()
+        headerTimer = nil
+    }
+
+    /// Rebuilds the open menu after a control in it changed something. Deferred, so the
+    /// clicked control finishes handling its event before it is removed.
+    private func rebuildOpenMenu() {
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            guard let self, self.menuIsOpen, let menu = self.statusItem.menu else { return }
+            self.buildMenu(menu)
+        }
+    }
+
+    private func buildMenu(_ menu: NSMenu) {
         let state = monitor.state
         menu.removeAllItems()
 
-        menu.addItem(disabled(state.isAwake ? "Awake: Mac won't idle-sleep" : "Mac can sleep normally"))
-        menu.addItem(disabled(wakeTracker.menuTitle()))
-        if let reason = wakeTracker.reasonTitle {
-            menu.addItem(disabled(truncated(reason), indent: 1))
-        }
-        menu.addItem(.separator())
-
-        let toggle = item("Keep Mac Awake", #selector(toggleKeepAwake))
-        toggle.state = keepAwake.isOn ? .on : .off
-        menu.addItem(toggle)
-
-        let display = item("Keep Display On Too", #selector(toggleDisplay))
-        display.state = keepAwake.keepsDisplayOn ? .on : .off
-        display.isEnabled = keepAwake.isOn
-        display.indentationLevel = 1
-        menu.addItem(display)
-
-        let duration = NSMenuItem(title: "Duration: \(Self.durationTitle(keepAwake.durationMinutes))",
-                                  action: nil, keyEquivalent: "")
-        duration.indentationLevel = 1
-        duration.submenu = durationMenu()
-        menu.addItem(duration)
-
-        if let endsAt = keepAwake.endsAt {
-            let left = max(0, Int(endsAt.timeIntervalSinceNow / 60))
-            menu.addItem(disabled("Turns off at \(endsAt.formatted(date: .omitted, time: .shortened))"
-                                  + " (\(Self.durationTitle(left, short: true)) left)", indent: 1))
-        }
+        let header = MenuLayout.item(headerView(state))
+        headerItem = header
+        menu.addItem(header)
+        menu.addItem(MenuLayout.item(controlsCard()))
 
         if state.isAwake {
             menu.addItem(.separator())
-            menu.addItem(disabled("Kept awake by:"))
+            menu.addItem(MenuLayout.item(SectionLabel("Kept awake by")))
             if state.sleepDisabledInSettings {
-                menu.addItem(disabled("System Settings: never sleep on \(state.powerSource)", indent: 1))
+                menu.addItem(MenuLayout.item(BlockerRow(
+                    icon: MenuIcon.file("/System/Applications/System Settings.app"), title: "System Settings",
+                    detail: "never sleep on \(state.powerSource)", buttons: [])))
             }
             for blocker in state.blockers {
                 menu.addItem(blockerItem(blocker))
@@ -116,32 +134,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        menu.addItem(item("Open Battery Settings…", #selector(openBatterySettings)))
-        let login = item("Launch at Login", #selector(toggleLaunchAtLogin))
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit NightOwl", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(MenuLayout.item(footerRow()))
+
+        // Not shown; keeps ⌘Q working while the menu is open.
+        let quit = NSMenuItem(title: "Quit NightOwl", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.isHidden = true
+        quit.allowsKeyEquivalentWhenHidden = true
+        menu.addItem(quit)
     }
 
-    private func durationMenu() -> NSMenu {
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        let current = keepAwake.durationMinutes
-        for minutes in Self.durationPresets {
-            let row = item(Self.durationTitle(minutes), #selector(chooseDuration(_:)))
-            row.tag = minutes
-            row.state = minutes == current ? .on : .off
-            submenu.addItem(row)
-            if minutes == 0 { submenu.addItem(.separator()) }
+    private func updateHeader() {
+        headerItem?.view = headerView(monitor.state)
+        headerItem?.view?.autoresizingMask = [.width]
+    }
+
+    private func headerView(_ state: SleepState) -> MenuHeaderView {
+        let mode = mode(state)
+        let title: String
+        switch mode {
+        case .keptAwakeWithDisplay: title = "Keeping Mac and display awake"
+        case .keptAwake: title = "Keeping Mac awake"
+        case .awakeByOthers: title = "Awake: Mac won't idle-sleep"
+        case .canSleep: title = "Mac can sleep normally"
         }
-        submenu.addItem(.separator())
+        var lines = [wakeTracker.menuTitle()]
+        if let reason = wakeTracker.reasonTitle { lines.append(reason) }
+
+        var countdown: (remaining: Double, caption: String)?
+        if let endsAt = keepAwake.endsAt {
+            let left = max(0, endsAt.timeIntervalSinceNow)
+            let total = TimeInterval(max(1, keepAwake.durationMinutes) * 60)
+            countdown = (left / total, "Turns off at \(endsAt.formatted(date: .omitted, time: .shortened))"
+                         + " · \(Self.durationTitle(Int(left / 60), short: true)) left")
+        }
+        return MenuHeaderView(.init(mode: mode, title: title, lines: lines, countdown: countdown))
+    }
+
+    private func controlsCard() -> ControlsCard {
+        let awake = ToggleRow(symbol: "cup.and.saucer.fill", color: MenuIcon.brown, title: "Keep Mac Awake",
+                              subtitle: keepAwake.isOn ? "On" + untilSuffix() : "Off", isOn: keepAwake.isOn)
+        awake.onClick = { [weak self] in self?.toggleKeepAwake() }
+
+        let display = ToggleRow(symbol: "display", color: MenuIcon.blue, title: "Keep Display On Too",
+                                subtitle: keepAwake.keepsDisplayOn ? "On"
+                                    : keepAwake.isOn ? "Off" : "Off · needs Keep Mac Awake",
+                                isOn: keepAwake.keepsDisplayOn)
+        display.isEnabled = keepAwake.isOn
+        display.onClick = { [weak self] in self?.toggleDisplay() }
+
+        let current = keepAwake.durationMinutes
+        var durations = Self.durationPresets.map { minutes in
+            ControlsCard.DurationChoice(
+                title: minutes == 0 ? "∞" : Self.durationTitle(minutes, short: true),
+                accessibilityLabel: Self.durationTitle(minutes), isSelected: minutes == current,
+                action: { [weak self] in self?.chooseDuration(minutes) })
+        }
         let isCustom = !Self.durationPresets.contains(current)
-        let custom = item(isCustom ? "Custom (\(Self.durationTitle(current)))…" : "Custom…",
-                          #selector(chooseCustomDuration))
-        custom.state = isCustom ? .on : .off
-        submenu.addItem(custom)
-        return submenu
+        durations.append(.init(title: isCustom ? Self.durationTitle(current, short: true) : "Custom…",
+                               accessibilityLabel: "Custom duration", isSelected: isCustom,
+                               action: { [weak self] in self?.chooseCustomDuration() }))
+        return ControlsCard(rows: [awake, display], durations: durations)
+    }
+
+    private func footerRow() -> FooterRow {
+        let login = SwitchButton(title: "Launch at Login", isOn: SMAppService.mainApp.status == .enabled)
+        login.onClick = { [weak self] in self?.toggleLaunchAtLogin() }
+        let battery = PillButton(title: "Battery…", symbol: "battery.100")
+        battery.onClick = { [weak self] in self?.closeMenu { self?.openBatterySettings() } }
+        let quit = PillButton(title: "Quit", symbol: "power")
+        quit.onClick = { NSApp.terminate(nil) }
+        return FooterRow(toggle: login, buttons: [battery, quit])
+    }
+
+    /// Closes the menu, then runs `action` (e.g. one that shows an alert or another app).
+    private func closeMenu(then action: @escaping () -> Void) {
+        statusItem.menu?.cancelTracking()
+        DispatchQueue.main.async(execute: action)
     }
 
     /// "Until Turned Off", "15 Minutes", "1 Hour", "1 Hour 30 Minutes"; short: "15m", "1h 30m".
@@ -155,66 +223,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .compactMap { $0 }.joined(separator: " ")
     }
 
-    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        return item
-    }
-
-    private func disabled(_ title: String, indent: Int = 0) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        item.indentationLevel = indent
-        return item
-    }
-
-    /// Process-backed blockers get a submenu (Activity Monitor, plus Quit / Force Quit when the
-    /// process is the user's); the rest stay as plain rows.
+    /// Process-backed blockers get Show in Activity Monitor, plus Quit / Force Quit when the
+    /// process is the user's; the rest have no actions.
     private func blockerItem(_ blocker: SleepBlocker) -> NSMenuItem {
-        let title = "\(blocker.owner): \(truncated(blocker.detail))"
-        guard let process = blocker.process else { return disabled(title, indent: 1) }
-        let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        row.indentationLevel = 1
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        var actions = [item("Show in Activity Monitor", #selector(showInActivityMonitor(_:)))]
-        if process.canQuit {
-            actions.append(item("Quit \(process.name)", #selector(quitBlocker(_:))))
-            actions.append(item("Force Quit \(process.name)", #selector(forceQuitBlocker(_:))))
+        var buttons: [IconButton] = []
+        if let process = blocker.process {
+            let show = IconButton(symbol: "magnifyingglass", label: "Show in Activity Monitor")
+            show.onClick = { [weak self] in self?.closeMenu { ActivityMonitor.show(process.searchName) } }
+            buttons.append(show)
+            if process.canQuit {
+                let quit = IconButton(symbol: "xmark", label: "Quit \(process.name)")
+                quit.onClick = { [weak self] in self?.closeMenu { self?.endBlocker(process, force: false) } }
+                let force = IconButton(symbol: "bolt.fill", tint: .systemRed, label: "Force Quit \(process.name)")
+                force.onClick = { [weak self] in self?.closeMenu { self?.endBlocker(process, force: true) } }
+                buttons += [quit, force]
+            }
         }
-        for (index, action) in actions.enumerated() {
-            if index == 1 { submenu.addItem(.separator()) }
-            action.representedObject = process
-            submenu.addItem(action)
-        }
-        row.submenu = submenu
-        return row
+        return MenuLayout.item(BlockerRow(icon: blockerIcon(blocker), title: blocker.owner,
+                                          detail: blocker.detail, buttons: buttons))
     }
 
-    private func truncated(_ text: String, limit: Int = 60) -> String {
-        text.count <= limit ? text : String(text.prefix(limit - 1)) + "…"
+    /// The owner's app icon; a Terminal tile for command-line processes, a gear tile for system ones.
+    private func blockerIcon(_ blocker: SleepBlocker) -> NSImage {
+        guard let pid = blocker.iconPID else { return keptAwakeImage }
+        if let icon = NSRunningApplication(processIdentifier: pid)?.icon { return MenuIcon.sized(icon) }
+        return blocker.process?.canQuit == true
+            ? MenuIcon.tile("terminal.fill", .darkGray)
+            : MenuIcon.tile("gearshape.2.fill", .systemGray)
     }
 
     // MARK: - Actions
 
-    @objc private func toggleKeepAwake() {
+    private func toggleKeepAwake() {
         keepAwake.setOn(!keepAwake.isOn)
-        monitor.refresh()
-        updateIcon(monitor.state)
+        changed()
     }
 
-    @objc private func toggleDisplay() {
+    private func toggleDisplay() {
         keepAwake.setDisplayOn(!keepAwake.keepsDisplayOn)
+        changed()
+    }
+
+    private func chooseDuration(_ minutes: Int) {
+        keepAwake.durationMinutes = minutes
+        changed()
+    }
+
+    /// Refreshes the menu bar icon and the open menu after a control changed something.
+    private func changed() {
         monitor.refresh()
         updateIcon(monitor.state)
+        rebuildOpenMenu()
     }
 
-    @objc private func chooseDuration(_ sender: NSMenuItem) {
-        keepAwake.durationMinutes = sender.tag
-        updateIcon(monitor.state)
+    private func chooseCustomDuration() {
+        closeMenu { [weak self] in self?.askCustomDuration() }
     }
 
-    @objc private func chooseCustomDuration() {
+    private func askCustomDuration() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Keep Mac Awake for"
@@ -250,11 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func quitBlocker(_ sender: NSMenuItem) { endBlocker(sender, force: false) }
-    @objc private func forceQuitBlocker(_ sender: NSMenuItem) { endBlocker(sender, force: true) }
-
-    private func endBlocker(_ sender: NSMenuItem, force: Bool) {
-        guard let target = sender.representedObject as? BlockerProcess, target.canQuit else { return }
+    private func endBlocker(_ target: BlockerProcess, force: Bool) {
+        guard target.canQuit else { return }
         let verb = force ? "Force Quit" : "Quit"
 
         NSApp.activate(ignoringOtherApps: true)
@@ -283,29 +346,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.refresh()
     }
 
-    @objc private func showInActivityMonitor(_ sender: NSMenuItem) {
-        guard let process = sender.representedObject as? BlockerProcess else { return }
-        ActivityMonitor.show(process.searchName)
-    }
-
-    @objc private func openBatterySettings() {
+    private func openBatterySettings() {
         let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension")!
         if !NSWorkspace.shared.open(url) {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
         }
     }
 
-    @objc private func toggleLaunchAtLogin() {
+    private func toggleLaunchAtLogin() {
         do {
             if SMAppService.mainApp.status == .enabled {
                 try SMAppService.mainApp.unregister()
             } else {
                 try SMAppService.mainApp.register()
             }
+            rebuildOpenMenu()
         } catch {
-            let alert = NSAlert(error: error)
-            alert.messageText = "Could not change Launch at Login"
-            alert.runModal()
+            closeMenu {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert(error: error)
+                alert.messageText = "Could not change Launch at Login"
+                alert.runModal()
+            }
         }
     }
 }

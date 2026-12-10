@@ -10,6 +10,8 @@ struct SleepBlocker: Hashable {
     let detail: String
     /// Process whose exit releases the assertion; nil for NightOwl itself.
     var process: BlockerProcess? = nil
+    /// Process whose app icon the menu shows (the owner); nil for NightOwl itself.
+    var iconPID: pid_t? = nil
 }
 
 /// The process behind a sleep assertion, for Activity Monitor and Quit / Force Quit.
@@ -155,15 +157,16 @@ final class SleepMonitor {
         if (processName ?? Self.processName(pid)) == "caffeinate" {
             // Quitting caffeinate itself leaves the terminal or Claude Code that started it running.
             let parent = parentPID(pid).map { displayName($0, processName: nil) } ?? "terminal"
-            return SleepBlocker(owner: parent, detail: "via caffeinate", process: blockerProcess(pid))
+            return SleepBlocker(owner: parent, detail: "via caffeinate", process: blockerProcess(pid),
+                                iconPID: parentPID(pid) ?? pid)
         }
         // Daemons such as coreaudiod hold assertions for the app that asked; that app is the owner.
         if let onBehalfOf, onBehalfOf > 0, onBehalfOf != pid {
             return SleepBlocker(owner: displayName(onBehalfOf, processName: nil), detail: assertionName,
-                                process: blockerProcess(onBehalfOf))
+                                process: blockerProcess(onBehalfOf), iconPID: onBehalfOf)
         }
         return SleepBlocker(owner: displayName(pid, processName: processName), detail: assertionName,
-                            process: blockerProcess(pid))
+                            process: blockerProcess(pid), iconPID: pid)
     }
 
     private static func blockerProcess(_ pid: pid_t) -> BlockerProcess? {
