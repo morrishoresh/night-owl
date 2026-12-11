@@ -27,7 +27,7 @@ Ignored: powerd's built-in "prevent sleep while display is on" assertion, runnin
 
 Requires the Xcode command line tools. macOS 13+.
 
-Show in Activity Monitor filters Activity Monitor's list to the process when NightOwl has Accessibility permission (System Settings > Privacy & Security > Accessibility); otherwise it just opens Activity Monitor. NightOwl is ad-hoc signed, so the permission must be re-granted after each rebuild.
+Show in Activity Monitor filters Activity Monitor's list to the process when NightOwl has Accessibility permission (System Settings > Privacy & Security > Accessibility); otherwise it just opens Activity Monitor. Built with `--cert IDENTITY` or `--bundle-id`, the permission carries over to new builds; signed ad hoc (the default), it must be re-granted after each rebuild.
 
 ## Limits
 
