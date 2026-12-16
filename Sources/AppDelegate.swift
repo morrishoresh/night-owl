@@ -96,6 +96,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         headerTimer = timer
     }
 
+    /// Quitting while the menu is open can leave the auto-hidden Dock unable to slide in, so the menu closes first.
+    @objc private func quitFromMenu() {
+        statusItem.menu?.cancelTracking()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
+    }
+
     func menuDidClose(_ menu: NSMenu) {
         menuIsOpen = false
         headerTimer?.invalidate()
@@ -137,7 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(MenuLayout.item(footerRow()))
 
         // Not shown; keeps ⌘Q working while the menu is open.
-        let quit = NSMenuItem(title: "Quit NightOwl", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Quit NightOwl", action: #selector(quitFromMenu), keyEquivalent: "q")
+        quit.target = self
         quit.isHidden = true
         quit.allowsKeyEquivalentWhenHidden = true
         menu.addItem(quit)
@@ -202,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let battery = PillButton(title: "Battery…", symbol: "battery.100")
         battery.onClick = { [weak self] in self?.closeMenu { self?.openBatterySettings() } }
         let quit = PillButton(title: "Quit", symbol: "power")
-        quit.onClick = { NSApp.terminate(nil) }
+        quit.onClick = { [weak self] in self?.quitFromMenu() }
         return FooterRow(toggle: login, buttons: [battery, quit])
     }
 
